@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gate QR Scanner — Balak Albadi's Horror Series</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="pass-page-body">
+  <div class="ambient-glow ambient-glow-left" aria-hidden="true"></div>
+  <div class="ambient-glow ambient-glow-right" aria-hidden="true"></div>
+
+  <main class="pass-page-shell">
+    <header class="pass-page-topbar">
+      <div>
+        <span class="series-eyebrow" style="margin-bottom:2px;">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span>SET GATEKEEPER SCANNER</span>
+        </span>
+        <div class="pass-topbar-sub">Balak Albadi&rsquo;s Horror Series</div>
+      </div>
+      <div id="scannerStatusBadge"></div>
+    </header>
+
+    <section id="scannerGateSection" class="pass-main-container">
+      <div class="pass-loading-card">Checking device authorization...</div>
+    </section>
+  </main>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="./cloud-config.js"></script>
+  <script>
+    (() => {
+      const TOKEN_KEY = "cast_scanner_token";
+      const DEVICE_KEY = "cast_scanner_device_name";
+      const API_BASE_URL = String(window.CAST_API_BASE_URL || "").trim().replace(/\/+$/, "");
+      const container = document.getElementById("scannerGateSection");
+      const badge = document.getElementById("scannerStatusBadge");
+      const toastContainer = document.getElementById("toastContainer");
+
+      let stream = null;
+      let scanTimer = null;
+      let lastScannedToken = "";
+      let lastScannedAt = 0;
+
+      function escapeHtml(str) {
+        return String(str ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function showToast(msg) {
+        const t = document.createElement("div");
+        t.className = "toast";
+        t.textContent = msg;
+        toastContainer.appendChild(t);
+        setTimeout(() => t.remove(), 3000);
+      }
+
+      function apiUrl(path) {
+        return API_BASE_URL ? `${API_BASE_URL}${path}` : path;
+      }
+
+      function playBeep(ok = true) {
+        try {
+          const ctx = new (window.AudioContext || window.webkitAudioContext)();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = ok ? "sine" : "sawtooth";
+          osc.frequency.value = ok ? 880 : 220;
+          gain.gain.value = 0.08;
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + (ok ? 0.12 : 0.25));
+        } catch { /* ignore */ }
+      }
+
+      async function apiJson(url, options = {}) {
+        const headers = new Headers(options.headers || {});
+        const token = localStorage.getItem(TOKEN_KEY) || "";
+        if (token) headers.set("X-Scanner-Token", token);
+        const res = await fetch(apiUrl(url), { ...options, headers });
+        const ct = res.headers.get("content-type") || "";
+        const data = ct.includes("application/json") ? await res.json() : null;
+        if (!res.ok) {
+          const err = new Error(data?.error || `Request failed (${res.status})`);
+          err.data = data;
+          throw err;
+        }
+        return data;
+      }
+
+      function extractPassToken(rawText) {
+        const val = String(rawText || "").trim();
+        if (!val) return "";
+        try {
+          const u = new URL(val);
+          const match = u.pathname.match(/\/p\/([^/]+)/);
+          if (match) return decodeURIComponent(match[1]);
+          if (u.searchParams.get("t")) return u.searchParams.get("t");
+        } catch { /* not a URL */ }
+        return val;
+      }
+
+      function stopCamera() {
+        if (scanTimer) {
+          clearInterval(scanTimer);
+          scanTimer = null;
+        }
+        if (stream) {
+          stream.getTracks().forEach(t => t.stop());
+          stream = null;
+        }
+      }
+
+      async function handlePassCheckIn(rawText) {
+        const token = extractPassToken(rawText);
+        if (!token) return;
+
+        const now = Date.now();
+        if (token === lastScannedToken && now - lastScannedAt < 3500) return;
+        lastScannedToken = token;
+        lastScannedAt = now;
+
+        const sceneOverride = document.getElementById("scannerSceneInput")?.value.trim() || "";
+        const resultBox = document.getElementById("scanResultBox");
+
+        try {
+          const res = await apiJson(`/api/pass/${encodeURIComponent(token)}/checkin`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sceneName: sceneOverride })
+          });
+          playBeep(true);
+          const d = new Date(res.log.scannedAt);
+          resultBox.innerHTML = `
+            <div class="pass-status-banner is-valid" style="border-radius:12px;">
+              <div class="pass-status-title">${res.alreadyRecent ? "ALREADY CHECKED IN" : "PRESENT AT SCENE — LOGGED"}</div>
+              <div class="pass-status-sub">
+                <strong>${escapeHtml(res.log.personName)}</strong> (${escapeHtml(res.log.personSerial)})<br/>
+                ${escapeHtml(res.log.rolesSnapshot)}<br/>
+                ${escapeHtml(d.toLocaleDateString())} ${escapeHtml(d.toLocaleTimeString())} &bull; ${escapeHtml(res.log.sceneName)}
+              </div>
+            </div>
+          `;
+        } catch (err) {
+          playBeep(false);
+          resultBox.innerHTML = `
+            <div class="pass-status-banner is-invalid" style="border-radius:12px;">
+              <div class="pass-status-title">INVALID / REVOKED PASS</div>
+              <div class="pass-status-sub">${escapeHtml(err.message)}</div>
+            </div>
+          `;
+        }
+      }
+
+      function renderLogin() {
+        badge.innerHTML = `<span class="scanner-auth-badge">Not Authorized</span>`;
+        if (API_BASE_URL) {
+          container.innerHTML = `
+            <article class="pass-verify-card">
+              <div class="pass-status-banner is-pair">
+                <div class="pass-status-title">PAIR THIS PHONE FIRST</div>
+                <div class="pass-status-sub">Open the one-time pairing QR supplied by production in this browser to authorize check-ins.</div>
+              </div>
+            </article>
+          `;
+          return;
+        }
+
+        container.innerHTML = `
+          <article class="pass-verify-card">
+            <div class="pass-status-banner is-pair">
+              <div class="pass-status-title">AUTHORIZE THIS PHONE</div>
+              <div class="pass-status-sub">Enter the Crew Scanner PIN provided by Director Balak Albadi.</div>
+            </div>
+            <form id="scannerPinForm" class="pass-verify-body">
+              <div class="field-group">
+                <label class="field-label" for="scDeviceName">Phone / Crew Name</label>
+                <input id="scDeviceName" type="text" class="text-input" placeholder="e.g. AD Phone, Unit Gate" maxlength="60" required />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="scPin">Crew Scanner PIN</label>
+                <input id="scPin" type="password" inputmode="numeric" class="text-input mono" placeholder="Enter PIN" required />
+              </div>
+              <div id="scErr" class="form-error hidden"></div>
+              <button type="submit" class="btn btn-primary" style="width:100%;">Unlock Set Scanner</button>
+            </form>
+          </article>
+        `;
+
+        document.getElementById("scannerPinForm").addEventListener("submit", async e => {
+          e.preventDefault();
+          const errBox = document.getElementById("scErr");
+          errBox.classList.add("hidden");
+          try {
+            const res = await apiJson("/api/scanner/auth", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                pin: document.getElementById("scPin").value.trim(),
+                deviceName: document.getElementById("scDeviceName").value.trim()
+              })
+            });
+            localStorage.setItem(TOKEN_KEY, res.deviceToken);
+            localStorage.setItem(DEVICE_KEY, res.deviceName);
+            renderScanner(res);
+          } catch (err) {
+            errBox.textContent = err.message;
+            errBox.classList.remove("hidden");
+          }
+        });
+      }
+
+      async function renderScanner(status) {
+        badge.innerHTML = `<span class="scanner-auth-badge is-authorized">Authorized: ${escapeHtml(status.deviceName)}</span>`;
+        const hasBarcodeDetector = "BarcodeDetector" in window;
+
+        container.innerHTML = `
+          <article class="pass-verify-card">
+            <div class="pass-verify-body">
+              <div class="field-group">
+                <label class="field-label" for="scannerSceneInput">Active Scene for Check-In</label>
+                <input id="scannerSceneInput" type="text" class="text-input" value="${escapeHtml(status.activeScene)}" maxlength="120" />
+              </div>
+
+              <div class="scanner-video-wrap">
+                <video id="scannerVideo" playsinline muted class="scanner-video"></video>
+                <div class="scanner-reticle" aria-hidden="true"></div>
+              </div>
+
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button id="startCamBtn" type="button" class="btn btn-primary" style="flex:1;">Start Camera Scanner</button>
+                <button id="stopCamBtn" type="button" class="btn btn-ghost hidden">Stop Camera</button>
+              </div>
+
+              ${!hasBarcodeDetector ? `<p class="field-hint" style="margin:0;">Note: This browser does not expose in-page BarcodeDetector. You can point your phone&rsquo;s normal Camera app at any QR pass — it will open and log attendance automatically!</p>` : ""}
+
+              <div id="scanResultBox"></div>
+
+              <div class="custom-role-bar" style="margin-top:6px;">
+                <input id="manualTokenInput" type="text" class="text-input" placeholder="Paste pass URL or token manually..." />
+                <button id="manualCheckInBtn" type="button" class="btn btn-sm btn-ghost">Check In</button>
+              </div>
+            </div>
+          </article>
+        `;
+
+        const video = document.getElementById("scannerVideo");
+        const startBtn = document.getElementById("startCamBtn");
+        const stopBtn = document.getElementById("stopCamBtn");
+
+        document.getElementById("manualCheckInBtn").addEventListener("click", () => {
+          const val = document.getElementById("manualTokenInput").value;
+          handlePassCheckIn(val);
+        });
+
+        stopBtn.addEventListener("click", () => {
+          stopCamera();
+          startBtn.classList.remove("hidden");
+          stopBtn.classList.add("hidden");
+        });
+
+        startBtn.addEventListener("click", async () => {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: { ideal: "environment" } },
+              audio: false
+            });
+            video.srcObject = stream;
+            await video.play();
+            startBtn.classList.add("hidden");
+            stopBtn.classList.remove("hidden");
+
+            if (hasBarcodeDetector) {
+              const detector = new BarcodeDetector({ formats: ["qr_code"] });
+              scanTimer = setInterval(async () => {
+                if (!video.videoWidth) return;
+                try {
+                  const codes = await detector.detect(video);
+                  if (codes.length > 0 && codes[0].rawValue) {
+                    handlePassCheckIn(codes[0].rawValue);
+                  }
+                } catch { /* ignore frame decode error */ }
+              }, 350);
+            }
+          } catch (err) {
+            showToast(`Camera error: ${err.message}`);
+          }
+        });
+      }
+
+      apiJson("/api/scanner/status")
+        .then(status => {
+          if (status.authorized) renderScanner(status);
+          else renderLogin();
+        })
+        .catch(() => renderLogin());
+    })();
+  </script>
+</body>
+</html>

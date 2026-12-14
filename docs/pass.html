@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Production Credential — Balak Albadi's Horror Series</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="pass-page-body">
+  <div class="ambient-glow ambient-glow-left" aria-hidden="true"></div>
+  <div class="ambient-glow ambient-glow-right" aria-hidden="true"></div>
+
+  <main class="pass-page-shell">
+    <header class="pass-page-topbar">
+      <div>
+        <span class="series-eyebrow" style="margin-bottom:2px;">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span>BALAK ALBADI'S HORROR SERIES</span>
+        </span>
+        <div class="pass-topbar-sub">Production Credential Verification</div>
+      </div>
+      <div id="scannerBadgeWrap"></div>
+    </header>
+
+    <section id="passMainContainer" class="pass-main-container">
+      <div class="pass-loading-card">Verifying credential...</div>
+    </section>
+
+    <footer id="passPageFooter" class="pass-page-footer"></footer>
+  </main>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+  <script src="./cloud-config.js"></script>
+  <script src="./pass.js"></script>
+</body>
+</html>
